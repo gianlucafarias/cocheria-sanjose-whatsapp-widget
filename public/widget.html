@@ -1,0 +1,153 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Condolencias</title>
+  <style>
+    :root{
+      --bg:#0b0b0c; --card:#121214; --text:#f4f4f5; --muted:#a1a1aa;
+    }
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+    .stage{position:relative;height:100vh;overflow:hidden;padding:48px;box-sizing:border-box}
+    .badge{position:absolute;top:20px;left:24px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;font-size:14px}
+    .card{
+      position:absolute; inset:48px; display:flex; flex-direction:column; gap:16px;
+      background:linear-gradient(180deg, rgba(255,255,255,.04), rgba(255,255,255,.02));
+      border:1px solid rgba(255,255,255,.06); border-radius:18px;
+      box-shadow:0 10px 30px rgba(0,0,0,.35); padding:32px 36px;
+      opacity:0; transform:translateY(12px); /* estado inicial */
+    }
+    .meta{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:22px}
+    .avatar{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;
+      background:radial-gradient(circle at 30% 30%, rgba(255,255,255,.25), rgba(255,255,255,.08));
+      border:1px solid rgba(255,255,255,.1)}
+    .avatar span{font-weight:700;font-size:20px;color:#fff}
+    .name{font-weight:600;color:#fff}
+    .text{font-size:48px;line-height:1.22;word-wrap:break-word}
+    .time{margin-top:auto;align-self:flex-end;font-size:18px;color:var(--muted)}
+    @media (min-width:1080px){ .text{font-size:56px} .meta{font-size:24px} .time{font-size:20px} }
+
+    /* animaciones */
+    .in{animation:fadeIn .45s ease forwards}
+    .out{animation:fadeOut .35s ease forwards}
+    @keyframes fadeIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+    @keyframes fadeOut{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-10px)}}
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <div class="badge" id="badge"></div>
+    <div id="layerA" class="card" aria-live="polite" aria-atomic="true"></div>
+    <div id="layerB" class="card" aria-hidden="true"></div>
+  </div>
+
+  <script>
+    // --- parámetros por query ---
+    const qs = new URLSearchParams(location.search);
+    const sala = (qs.get('sala')||'').toUpperCase();
+    const endpoint = qs.get('endpoint') || '/api/feed';
+    const limit = Number(qs.get('limit')||200);
+    const rotateSec = Number(qs.get('duration')||8);      // tiempo que permanece cada mensaje
+    const refreshFeedSec = Number(qs.get('refresh')||30); // cada cuánto reconsultar el feed
+
+    document.getElementById('badge').textContent = `Condolencias · Sala ${sala||'?'}`;
+
+    // --- helpers ---
+    const rtf = new Intl.RelativeTimeFormat(undefined, { numeric:'auto' });
+    const escapeHtml = s => (s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]));
+    const initials = name => {
+      const n=(name||'').trim(); if(!n) return '•';
+      return n.split(/\s+/).slice(0,2).map(p=>p[0]?.toUpperCase()||'').join('');
+    };
+    function timeAgo(iso){
+      if(!iso) return '';
+      const now=Date.now(), then=new Date(iso).getTime();
+      let sec=Math.round((then-now)/1000); // negativo si pasado
+      const units=[['year',31536000],['month',2592000],['week',604800],['day',86400],['hour',3600],['minute',60],['second',1]];
+      for(const [u, s] of units){ if(Math.abs(sec)>=s || u==='second'){ return rtf.format(Math.round(sec/s), u) } }
+      return '';
+    }
+    function shuffle(arr){
+      // Fisher–Yates
+      for(let i=arr.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [arr[i],arr[j]]=[arr[j],arr[i]]; }
+      return arr;
+    }
+
+    // --- estado ---
+    let feed = [];         // array de mensajes
+    let order = [];        // índices barajados
+    let idx = 0;           // posición actual en 'order'
+    let playing = true;    // pausa cuando pestaña oculta
+    let rotTimer = null, refreshTimer = null;
+
+    // doble buffer para transiciones suaves
+    const A = document.getElementById('layerA');
+    const B = document.getElementById('layerB');
+    let showingA = true;
+
+    function renderCard(el, item){
+      const name = item.sender_name || '';
+      const safe = escapeHtml(item.text||'').slice(0, 500);
+      el.innerHTML = `
+        <div class="meta">
+          <div class="avatar"><span>${initials(name)}</span></div>
+          <div class="name">${escapeHtml(name) || 'Anónimo'}</div>
+        </div>
+        <div class="text">${safe}</div>
+        <div class="time">${timeAgo(item.created_at)}</div>
+      `;
+    }
+
+    function nextIndex(){
+      if(order.length===0){ order = shuffle([...Array(feed.length).keys()]); idx = 0; }
+      const i = order[idx];
+      idx = (idx+1) % order.length;
+      return i;
+    }
+
+    function step(){
+      if(!playing || feed.length===0) return;
+      const item = feed[nextIndex()];
+      const inEl  = showingA ? B : A;
+      const outEl = showingA ? A : B;
+
+      renderCard(inEl, item);
+
+      // swap anim
+      outEl.classList.remove('in'); outEl.classList.add('out');
+      inEl.classList.remove('out'); inEl.classList.add('in');
+      inEl.setAttribute('aria-hidden','false');
+      outEl.setAttribute('aria-hidden','true');
+
+      showingA = !showingA;
+    }
+
+    async function loadFeed(){
+      if(!sala) return;
+      try{
+        const r = await fetch(`${endpoint}?sala=${encodeURIComponent(sala)}&limit=${limit}`, { cache:'no-store' });
+        const data = await r.json();
+        // si hay cambios, actualizamos feed y barajamos de nuevo
+        const changed = JSON.stringify(data.map(d=>d.id)) !== JSON.stringify(feed.map(d=>d.id));
+        feed = data;
+        if(changed){
+          order = shuffle([...Array(feed.length).keys()]);
+          idx = 0;
+        }
+      }catch(e){ /* silencioso en TVs */ }
+    }
+
+    // page visibility -> pausar cuando no está visible
+    document.addEventListener('visibilitychange', ()=>{ playing = !document.hidden; });
+
+    // iniciar
+    (async function init(){
+      await loadFeed();
+      step(); // mostrar el primero si existe
+      rotTimer = setInterval(step, rotateSec*1000);
+      refreshTimer = setInterval(loadFeed, refreshFeedSec*1000);
+    })();
+  </script>
+</body>
+</html>
